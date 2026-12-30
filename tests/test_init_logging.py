@@ -293,6 +293,22 @@ def test_a_line_that_cannot_be_redacted_is_not_written(capsys):
     assert SECRET not in notice
 
 
+def test_a_dropped_line_whose_notice_cannot_be_built_still_gets_one(capsys):
+    class Unprintable:
+        def __str__(self):
+            raise RuntimeError(TOKEN)
+
+    stream = io.StringIO()
+    init_logging(stream=stream, redact=[TELEGRAM_BOT_TOKEN])
+    log = get_logger("app")
+    record = log.makeRecord(Unprintable(), logging.INFO, "bot.py", 1, "here", (), None)
+
+    log.handle(record)
+
+    assert capsys.readouterr().err == "logger: dropped a line\n"
+    assert stream.getvalue() == ""
+
+
 @pytest.mark.parametrize("stderr", [None, "closed"])
 def test_an_unusable_stderr_does_not_turn_a_dropped_line_into_an_error(stderr, monkeypatch):
     if stderr == "closed":

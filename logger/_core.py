@@ -9,8 +9,10 @@ from typing import Literal, TextIO
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
-# A pattern that matches a Telegram bot token ("<bot id>:<secret>"), for `redact=`.
-TELEGRAM_BOT_TOKEN = re.compile(r"\d+:[A-Za-z0-9_-]{30,}")
+# A pattern that matches a Telegram bot token ("<bot id>:<secret>"), for `redact=`. The
+# secret part repeats for tokens written back to back, where the first one's takes the
+# next bot id with it.
+TELEGRAM_BOT_TOKEN = re.compile(r"\d+(?::[A-Za-z0-9_-]{30,})+")
 
 _5MB = 5 * 1024 * 1024
 
@@ -28,17 +30,6 @@ _COLORS = {
 _RESET = "\x1b[0m"
 
 
-class _ColorFormatter(logging.Formatter):
-    def __init__(self, line_format: str) -> None:
-        super().__init__()
-        self._line_format = line_format
-
-    def format(self, record: logging.LogRecord) -> str:
-        color = _COLORS.get(record.levelno, "")
-        formatter = logging.Formatter(color + self._line_format + _RESET, datefmt=_DATE_FMT)
-        return formatter.format(record)
-
-
 def _redact(text: str, patterns: tuple[re.Pattern[str], ...]) -> str:
     # Every pattern searches the original text: substituting one after another would
     # let a short match break a longer one and leave the rest of that secret behind.
@@ -51,6 +42,30 @@ def _redact(text: str, patterns: tuple[re.Pattern[str], ...]) -> str:
     return "".join([*pieces, text[end:]])
 
 
+class _ColorFormatter(logging.Formatter):
+    """Colors the line of a record, not the traceback under it."""
+
+    def __init__(self, line_format: str) -> None:
+        super().__init__(line_format, datefmt=_DATE_FMT)
+        self._line_format = line_format
+
+    def format(self, record: logging.LogRecord) -> str:
+        color = _COLORS.get(record.levelno, "")
+        formatter = logging.Formatter(color + self._line_format + _RESET, datefmt=_DATE_FMT)
+        return formatter.format(record)
+
+    def format_redacted(
+        self, record: logging.LogRecord, patterns: tuple[re.Pattern[str], ...]
+    ) -> str:
+        # Redact the plain text, then color it: an escape code next to a secret can stop
+        # a pattern from matching.
+        text = _redact(super().format(record), patterns)
+        line = _redact(self.formatMessage(record), patterns)
+        # A match that reaches past the line leaves no boundary to end the color at.
+        end = len(line) if text.startswith(line) else len(text)
+        return _COLORS.get(record.levelno, "") + text[:end] + _RESET + text[end:]
+
+
 class _RedactingFormatter(logging.Formatter):
     """Redacts what another formatter produced: message, args, traceback and stack."""
 
@@ -60,7 +75,13 @@ class _RedactingFormatter(logging.Formatter):
         self.patterns = patterns
 
     def format(self, record: logging.LogRecord) -> str:
+        if isinstance(self.inner, _ColorFormatter):
+            return self.inner.format_redacted(record, self.patterns)
         return _redact(self.inner.format(record), self.patterns)
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        # Some handlers build the line from this, as Rich's does for an exception.
+        return _redact(self.inner.formatMessage(record), self.patterns)
 
     def handle_error(self, record: logging.LogRecord) -> None:
         """Stand-in for Handler.handleError, which prints the raw message and args."""
@@ -82,7 +103,11 @@ class _RedactingFormatter(logging.Formatter):
 def _compile(redact: Iterable[str | re.Pattern[str]]) -> tuple[re.Pattern[str], ...]:
     if isinstance(redact, str):
         raise TypeError("redact takes a list of patterns, not a single string")
-    return tuple(re.compile(pattern) for pattern in redact)
+    patterns = tuple(re.compile(pattern) for pattern in redact)
+    # The message leaves the pattern out: it may be a secret.
+    if any(pattern.search("") for pattern in patterns):
+        raise ValueError("a redact pattern matches the empty string (built from an empty value?)")
+    return patterns
 
 
 def _protect(handler: logging.Handler, patterns: tuple[re.Pattern[str], ...]) -> None:

@@ -94,6 +94,21 @@ def test_console_lines_are_colored_on_a_terminal():
     assert terminal.getvalue() == "\x1b[32mINFO     app — synced\x1b[0m\n"
 
 
+def test_on_a_terminal_only_the_line_is_colored_not_its_traceback():
+    terminal = Terminal()
+    init_logging(stream=terminal)
+
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        get_logger("app").exception("sync failed")
+
+    assert terminal.getvalue().startswith(
+        "\x1b[31;20mERROR    app — sync failed\x1b[0m\nTraceback (most recent call last):\n"
+    )
+    assert terminal.getvalue().endswith("ValueError: boom\n")
+
+
 def test_a_traceback_follows_its_line_as_the_stdlib_prints_it():
     stream = io.StringIO()
     init_logging(stream=stream)
@@ -179,8 +194,11 @@ def test_a_redacted_secret_reaches_neither_console_nor_file(stream_class, log_to
         ),
         (f"token={TOKEN}!", "token=<redacted>!"),
         ("chat 123456789: message sent", "chat 123456789: message sent"),
+        (f"{TOKEN}{TOKEN}", "<redacted>"),
+        (f"{TOKEN}-{TOKEN}", "<redacted>"),
+        (f"{TOKEN}_{TOKEN}", "<redacted>"),
     ],
-    ids=["url", "bare", "not a token"],
+    ids=["url", "bare", "not a token", "joined", "joined by -", "joined by _"],
 )
 def test_the_telegram_pattern_hides_the_token_and_nothing_around_it(text, shown):
     stream = io.StringIO()
@@ -424,3 +442,107 @@ def test_redaction_holds_on_pytests_own_root_handlers(tmp_path):
     assert "using <redacted>" in run.stdout
     assert "logger: dropped a line after TypeError" in run.stdout
     assert SECRET not in run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("pattern", ["", "x*", "^", "hunter2|"])
+def test_a_pattern_that_matches_nothing_at_all_fails_at_startup_unprinted(pattern):
+    with pytest.raises(ValueError, match="matches the empty string") as raised:
+        init_logging(redact=["ok", pattern])
+
+    assert "hunter2" not in str(raised.value)
+    assert logging.getLogger().handlers == []
+
+
+@pytest.mark.parametrize(
+    "already_set_up", [False, True], ids=["own handler", "handler from before"]
+)
+def test_a_terminal_redacts_a_secret_at_the_end_of_its_line(already_set_up):
+    terminal = Terminal()
+    if already_set_up:
+        init_logging(stream=terminal)
+    init_logging(stream=terminal, redact=[r"key=\w+$"])
+
+    get_logger("app").info("key=abc123")
+
+    assert terminal.getvalue() == "\x1b[32mINFO     app — <redacted>\x1b[0m\n"
+
+
+def test_redacting_on_a_terminal_colors_the_same_part_of_the_record():
+    terminal = Terminal()
+    init_logging(stream=terminal, redact=["hunter2"])
+
+    try:
+        raise ValueError("hunter2")
+    except ValueError:
+        get_logger("app").exception("password=hunter2")
+
+    assert terminal.getvalue().startswith(
+        "\x1b[31;20mERROR    app — password=<redacted>\x1b[0m\nTraceback (most recent call last):\n"
+    )
+    assert terminal.getvalue().endswith("ValueError: <redacted>\n")
+
+
+def test_a_match_that_runs_into_the_traceback_colors_the_whole_record():
+    terminal = Terminal()
+    init_logging(stream=terminal, redact=[r"(?s)hunter2.*Traceback"])
+
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        get_logger("app").exception("password=hunter2")
+
+    assert terminal.getvalue().startswith(
+        "\x1b[31;20mERROR    app — password=<redacted> (most recent call last):\n"
+    )
+    assert terminal.getvalue().endswith("ValueError: boom\x1b[0m\n")
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [r"key=\w+$", r"key=\w+(?=\s|$)", r"password=\S+", r"boom$", r"(?s)abc123.*Traceback"],
+)
+@pytest.mark.parametrize("failing", [False, True], ids=["line", "with traceback"])
+def test_a_terminal_hides_exactly_what_a_plain_stream_hides(pattern, failing):
+    def output_of(stream):
+        logging.getLogger().handlers.clear()
+        init_logging(stream=stream, redact=[pattern])
+        try:
+            raise ValueError("boom")
+        except ValueError:
+            get_logger("app").error("password=hunter2 key=abc123", exc_info=failing)
+        return stream.getvalue()
+
+    colored = output_of(Terminal())
+
+    assert re.sub(r"\x1b\[[\d;]*m", "", colored) == output_of(io.StringIO())
+    assert colored.startswith("\x1b[31;20m")
+    assert "\x1b[0m" in colored
+
+
+class RebuildingHandler(logging.StreamHandler):
+    """Writes the line it rebuilds with formatMessage, as Rich's handler does on an exception."""
+
+    def emit(self, record):
+        self.format(record)
+        record.message = record.getMessage()
+        self.stream.write(self.formatter.formatMessage(record) + "\n")
+
+
+@pytest.mark.parametrize(
+    "formatter, shown",
+    [
+        (logging.Formatter("custom %(message)s"), "custom using <redacted>"),
+        (None, "using <redacted>"),
+    ],
+    ids=["own formatter", "no formatter"],
+)
+def test_redact_covers_a_handler_that_rebuilds_the_line(formatter, shown):
+    stream = io.StringIO()
+    handler = RebuildingHandler(stream)
+    handler.setFormatter(formatter)
+    logging.getLogger().addHandler(handler)
+    init_logging(redact=[TELEGRAM_BOT_TOKEN])
+
+    get_logger("app").error("using %s", TOKEN)
+
+    assert stream.getvalue() == f"{shown}\n"

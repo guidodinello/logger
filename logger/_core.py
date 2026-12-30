@@ -93,7 +93,7 @@ class _RedactingFormatter(logging.Formatter):
                 f"{record.levelname} {record.name} ({record.pathname}:{record.lineno})",
                 self.patterns,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - a record can raise anything; never reach the caller
             notice = "logger: dropped a line"
         # A missing or closed stderr must not turn a log call into an error.
         with contextlib.suppress(Exception):

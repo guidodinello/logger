@@ -211,7 +211,9 @@ def test_the_telegram_pattern_hides_the_token_and_nothing_around_it(text, shown)
 
 def test_patterns_from_a_generator_apply_to_every_line():
     stream = io.StringIO()
-    init_logging(stream=stream, redact=(p for p in ["hunter2", re.compile("s3cret", re.I)]))
+    init_logging(
+        stream=stream, redact=(p for p in ["hunter2", re.compile("s3cret", re.IGNORECASE)])
+    )
 
     get_logger("app").info("hunter2 S3CRET")
     get_logger("app").info("hunter2 again")
@@ -448,6 +450,7 @@ def test_redaction_holds_on_pytests_own_root_handlers(tmp_path):
     # -rP prints what passing tests captured, which is pytest's report handler.
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-rP", "-p", "no:cacheprovider", "test_bot.py"],
+        check=False,
         cwd=tmp_path,
         capture_output=True,
         text=True,

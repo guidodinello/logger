@@ -2,7 +2,7 @@
 name = "logger"
 version = "0.1.0"
 description = "Minimal stdlib logging setup — stdout + rotating file, one init call"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = []
 
 [build-system]
@@ -13,7 +13,7 @@ build-backend = "hatchling.build"
 packages = ["logger"]
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py314"
 line-length = 100
 
 [tool.ruff.lint]

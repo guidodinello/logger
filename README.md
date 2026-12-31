@@ -28,7 +28,7 @@ logger = { git = "https://github.com/guidodinello/logger", branch = "main" }
 A `file://` path only resolves on the machine that has the checkout, so CI and other
 machines can't install it.
 
-Requires Python 3.13+.
+Requires Python 3.14+.
 
 ## Usage
 

@@ -46,10 +46,10 @@ jobs:
           # because ephemeral self-hosted services (Ubicloud) need the cache (fitted Issue 361).
           enable-cache: ${{ !contains(runner.name, 'homelab') }}
           cache-dependency-glob: "uv.lock"
-          # Must match language_version in .pre-commit-config.yaml, or uv
-          # builds the venv on the newest allowed Python and pre-commit
-          # can't find python3.13.
-          python-version: "3.13"
+          # Must match the language_version in .pre-commit-config.yaml: without
+          # it uv builds the venv on the newest Python requires-python allows,
+          # and pre-commit can't find the python3.X a hook asks for.
+          python-version: "3.14"
 
       - name: Install dependencies
         run: uv sync --dev
